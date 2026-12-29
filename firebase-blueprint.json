@@ -1,0 +1,134 @@
+{
+  "entities": {
+    "User": {
+      "title": "Üye",
+      "description": "Kullanıcı adı ile kayıt olan ve yönetici onayı bekleyen/onaylanan üye",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "description": "Kullanıcı adı", "minLength": 3, "maxLength": 30, "pattern": "^[a-z0-9._-]+$" },
+        "displayName": { "type": "string", "description": "Görünen ad", "minLength": 1, "maxLength": 80 },
+        "approved": { "type": "boolean", "description": "Notları görme ve yükleme yetkisi (sadece yönetici değiştirebilir)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Kayıt zamanı" }
+      },
+      "required": ["uid", "username", "displayName", "approved", "createdAt"]
+    },
+    "Course": {
+      "title": "Ders",
+      "description": "Notların gruplandığı ders klasörü",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Ders adı", "minLength": 1, "maxLength": 80 },
+        "color": { "type": "string", "description": "Hex renk kodu", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "ownerId": { "type": "string", "description": "Oluşturan yöneticinin UID'si" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Sunucu zaman damgası" }
+      },
+      "required": ["name", "color", "ownerId", "createdAt"]
+    },
+    "Note": {
+      "title": "Not",
+      "description": "Yüklenen PDF veya çok sayfalı fotoğraf (PNG) notunun bilgileri",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "courseId": { "type": "string", "description": "courses/{courseId} referansı", "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["pdf", "images"], "description": "Not türü: pdf veya images (çoklu PNG/fotoğraf)" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "sizeBytes": { "type": "integer", "minimum": 1, "maximum": 29360128 },
+        "chunkCount": { "type": "integer", "minimum": 1, "maximum": 40 },
+        "thumb": { "type": "string", "maxLength": 45000, "description": "İsteğe bağlı küçük kapak önizlemesi (data:image/jpeg veya webp)" },
+        "uploaderName": { "type": "string", "minLength": 1, "maxLength": 40, "description": "Yükleyen kişinin görünen etiketi (@kullanıcı veya Yönetici)" },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "courseId", "kind", "fileName", "sizeBytes", "chunkCount", "ownerId", "createdAt"]
+    },
+    "NoteTip": {
+      "title": "Not İpucu",
+      "description": "Bir ders notunun altına bırakılan kısa sınıf notu veya düzeltme",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["text", "authorName", "ownerId", "createdAt"]
+    },
+    "NoteChunk": {
+      "title": "Not Parçası",
+      "description": "PDF parçasının veya fotoğraf sayfasının en fazla 720000 baytlık verisi; ID = {noteId}_{index}",
+      "type": "object",
+      "properties": {
+        "noteId": { "type": "string", "maxLength": 128 },
+        "index": { "type": "integer", "minimum": 0, "maximum": 39 },
+        "data": { "type": "string", "contentEncoding": "binary", "description": "Firestore Bytes", "maxLength": 720000 },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["noteId", "index", "data", "ownerId"]
+    },
+    "Book": {
+      "title": "Kitap",
+      "description": "Yönetici veya onaylı üye tarafından eklenen PDF ders kitabı",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "courseId": { "type": "string", "description": "courses/{courseId} referansı", "maxLength": 128 },
+        "fileName": { "type": "string", "minLength": 5, "maxLength": 200, "pattern": "^.+[.][pP][dD][fF]$" },
+        "sizeBytes": { "type": "integer", "minimum": 1, "maximum": 157286400 },
+        "chunkCount": { "type": "integer", "minimum": 1, "maximum": 220 },
+        "thumb": { "type": "string", "maxLength": 45000, "description": "İsteğe bağlı PDF ilk sayfa kapak önizlemesi" },
+        "uploaderName": { "type": "string", "minLength": 1, "maxLength": 40, "description": "Yükleyen kişinin görünen etiketi (@kullanıcı veya Yönetici)" },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "courseId", "fileName", "sizeBytes", "chunkCount", "ownerId", "createdAt"]
+    },
+    "BookChunk": {
+      "title": "Kitap Parçası",
+      "description": "Kitap PDF dosyasının en fazla 720000 baytlık parçası; ID = {bookId}_{index}",
+      "type": "object",
+      "properties": {
+        "bookId": { "type": "string", "maxLength": 128 },
+        "index": { "type": "integer", "minimum": 0, "maximum": 219 },
+        "data": { "type": "string", "contentEncoding": "binary", "description": "Firestore Bytes", "maxLength": 720000 },
+        "ownerId": { "type": "string" }
+      },
+      "required": ["bookId", "index", "data", "ownerId"]
+    },
+    "Announcement": {
+      "title": "Sınıf Duyurusu",
+      "description": "Yöneticinin ana sayfanın üstüne sabitlediği tek satırlık sınıf duyurusu",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["text", "updatedBy", "updatedAt"]
+    },
+    "PrivateAiConfig": {
+      "title": "Sunucu Yapay Zeka Yapılandırması",
+      "description": "Yalnızca sunucu (Firebase Admin SDK) tarafından okunup yazılan Gemini çalışma asistanı yapılandırması",
+      "type": "object",
+      "properties": {
+        "apiKey": { "type": "string", "minLength": 10, "maxLength": 200 },
+        "model": { "type": "string", "enum": ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"] },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["apiKey", "model", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "User", "description": "Üye kayıtları; üye kendi kaydını oluşturur (approved=false) ve okur, yönetici tüm üyeleri listeler ve onaylar/siler" },
+    "/courses/{courseId}": { "schema": "Course", "description": "Ders klasörleri; onaylı üyeler ve yönetici okur, sadece yönetici yazar" },
+    "/notes/{noteId}": { "schema": "Note", "description": "Not bilgileri; onaylı üyeler ve yönetici okur ve oluşturur, yönetici hepsini / üye yalnızca kendi yüklediğini silebilir" },
+    "/notes/{noteId}/tips/{tipId}": { "schema": "NoteTip", "description": "Not altı kısa sınıf ipuçları/düzeltmeleri; onaylı üyeler ve yönetici okur ve ekler, yönetici hepsini / üye yalnızca kendi eklediğini silebilir" },
+    "/noteChunks/{chunkId}": { "schema": "NoteChunk", "description": "PDF parçaları ve fotoğraf sayfaları; onaylı üyeler ve yönetici tek tek okur ve oluşturur, yönetici hepsini / üye yalnızca kendi yüklediğini silebilir" },
+    "/books/{bookId}": { "schema": "Book", "description": "Ders kitapları (PDF); onaylı üyeler ve yönetici okur ve sunucu API'si üzerinden ekler, yönetici tümünü / üye yalnızca kendi eklediğini yeniden adlandırabilir veya silebilir" },
+    "/bookChunks/{chunkId}": { "schema": "BookChunk", "description": "Kitap PDF parçaları; onaylı üyeler ve yönetici tek tek okur (listeleme yok), yazma ve silme yalnızca sunucu API'si (Admin SDK) üzerinden yapılır" },
+    "/settings/announcement": { "schema": "Announcement", "description": "Sınıf duyuru bandı; onaylı üyeler ve yönetici okur, sadece yönetici oluşturur/günceller/siler" },
+    "/privateConfig/{docId}": { "schema": "PrivateAiConfig", "description": "Sunucuya özel yapılandırma (istemci okuma/yazma tamamen kapalı; yalnızca Admin SDK erişir)" }
+  }
+}

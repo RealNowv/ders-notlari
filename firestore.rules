@@ -1,0 +1,229 @@
+rules_version = '2';
+
+// Assumed Data Model:
+//   Collection users (ID: auth uid) -> uid: string (required, immutable, == userId),
+//     username: string (required, immutable, 3..30, ^[a-z0-9._-]+$), displayName: string (required, 1..80),
+//     approved: bool (required, false on create, mutable only by admin), createdAt: timestamp (required, immutable, == request.time)
+//   Collection courses (ID: auto) -> name: string (required, 1..80), color: string (required, #RRGGBB),
+//     ownerId: string (required, immutable, == creator uid), createdAt: timestamp (required, immutable, == request.time)
+//   Collection notes (ID: auto) -> title: string (1..150), courseId: string (existing course, <= 128),
+//     kind: string ('pdf' or 'images'), fileName: string (1..200), sizeBytes: int (1..29360128),
+//     chunkCount: int (1..40), ownerId: string (== creator uid), createdAt: timestamp (== request.time). Immutable after create.
+//   Collection noteChunks (ID: {noteId}_{index}) -> noteId: string (<= 128), index: int (0..39),
+//     data: bytes (1..720000), ownerId: string (== creator uid). Immutable after create.
+// Access Matrix:
+//   users      -> get: owner or admin; list: admin only; create: owner (uid == auth.uid, approved == false);
+//                 update: admin -> [approved] only; delete: admin
+//   courses    -> get/list: admin or approved user; create: admin (ownerId == auth.uid);
+//                 update: admin -> [name, color] only; delete: admin
+//   notes      -> get/list: admin or approved user; create: admin or approved user (ownerId == auth.uid, course exists);
+//                 update: nobody; delete: admin or approved owner (resource.data.ownerId == auth.uid)
+//   notes/{id}/tips -> get/list: admin or approved user; create: admin or approved user (ownerId == auth.uid);
+//                 update: nobody; delete: admin or approved owner
+//   noteChunks -> get: admin or approved user (fetched by exact ID); list: nobody;
+//                 create: admin or approved user (ownerId == auth.uid, ID matches noteId_index);
+//                 update: nobody; delete: admin or approved owner (resource.data.ownerId == auth.uid)
+//   books      -> get/list: admin or approved user; create/delete: server-only (Firebase Admin SDK);
+//                 update: admin or approved owner (resource.data.ownerId == auth.uid) -> [title] only
+//   bookChunks -> get: admin or approved user (fetched by exact ID); list/create/update/delete: server-only (Firebase Admin SDK)
+//   settings/announcement -> get: admin or approved user; list: nobody; create/update/delete: admin only
+//   Admin = single bootstrapped site owner email with verified email.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() { return request.auth != null; }
+    function isOwner(userId) { return isAuthenticated() && request.auth.uid == userId; }
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.email == 'dingazemir7@gmail.com' && request.auth.token.email_verified == true;
+    }
+    function isApproved() {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approved == true;
+    }
+    function canAccessNotes() {
+      return isAdmin() || isApproved();
+    }
+    function expectedAuthorName() {
+      return isAdmin()
+        ? 'Yönetici'
+        : '@' + get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username;
+    }
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'username', 'displayName', 'approved', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'approved', 'createdAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 30 && data.username.matches('^[a-z0-9._-]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.approved is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCourse(data) {
+      return data.keys().hasAll(['name', 'color', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['name', 'color', 'ownerId', 'createdAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.color is string && data.color.matches('^#[0-9a-fA-F]{6}$')
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNote(data) {
+      return data.keys().hasAll(['title', 'courseId', 'kind', 'fileName', 'sizeBytes', 'chunkCount', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['title', 'courseId', 'kind', 'fileName', 'sizeBytes', 'chunkCount', 'thumb', 'uploaderName', 'ownerId', 'createdAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 150
+        && data.courseId is string && data.courseId.size() >= 1 && data.courseId.size() <= 128
+        && data.kind is string && (data.kind == 'pdf' || data.kind == 'images')
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 29360128
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 40
+        && (!('thumb' in data) || (data.thumb is string && data.thumb.size() <= 45000 && data.thumb.matches('^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$')))
+        && (!('uploaderName' in data) || (data.uploaderName is string && data.uploaderName.size() >= 1 && data.uploaderName.size() <= 40))
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNoteTip(data) {
+      return data.keys().hasAll(['text', 'authorName', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['text', 'authorName', 'ownerId', 'createdAt'])
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 240
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 40
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidChunk(data) {
+      return data.keys().hasAll(['noteId', 'index', 'data', 'ownerId'])
+        && data.keys().hasOnly(['noteId', 'index', 'data', 'ownerId'])
+        && data.noteId is string && data.noteId.size() >= 1 && data.noteId.size() <= 128
+        && data.index is int && data.index >= 0 && data.index <= 39
+        && data.data is bytes && data.data.size() >= 1 && data.data.size() <= 720000
+        && data.ownerId is string && data.ownerId.size() <= 128;
+    }
+
+    function isValidBook(data) {
+      return data.keys().hasAll(['title', 'courseId', 'fileName', 'sizeBytes', 'chunkCount', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['title', 'courseId', 'fileName', 'sizeBytes', 'chunkCount', 'thumb', 'uploaderName', 'ownerId', 'createdAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 150
+        && data.courseId is string && data.courseId.size() >= 1 && data.courseId.size() <= 128
+        && data.fileName is string && data.fileName.size() >= 5 && data.fileName.size() <= 200 && data.fileName.matches('^.+[.][pP][dD][fF]$')
+        && data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 157286400
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 220
+        && (!('thumb' in data) || (data.thumb is string && data.thumb.size() <= 45000 && data.thumb.matches('^data:image/(jpeg|webp|png);base64,[A-Za-z0-9+/=]+$')))
+        && (!('uploaderName' in data) || (data.uploaderName is string && data.uploaderName.size() >= 1 && data.uploaderName.size() <= 40))
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['text', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['text', 'updatedBy', 'updatedAt'])
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 240
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(userId)
+        && isValidUser(request.resource.data)
+        && request.resource.data.uid == userId
+        && request.resource.data.approved == false
+        && request.resource.data.createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidUser(request.resource.data)
+        && areImmutableFieldsUnchanged(['uid', 'username', 'displayName', 'createdAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['approved']);
+      allow delete: if isAdmin();
+    }
+
+    match /courses/{courseId} {
+      allow get, list: if canAccessNotes();
+      allow create: if isAdmin()
+        && isValidCourse(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidCourse(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'color']);
+      allow delete: if isAdmin();
+    }
+
+    match /notes/{noteId} {
+      allow get, list: if canAccessNotes();
+      allow create: if canAccessNotes()
+        && isValidNote(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && (!('uploaderName' in request.resource.data) || request.resource.data.uploaderName == expectedAuthorName())
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/courses/$(request.resource.data.courseId));
+      allow update: if false;
+      allow delete: if isAdmin() || (isApproved() && resource.data.ownerId == request.auth.uid);
+
+      match /tips/{tipId} {
+        allow get, list: if canAccessNotes();
+        allow create: if canAccessNotes()
+          && isValidNoteTip(request.resource.data)
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.authorName == expectedAuthorName()
+          && request.resource.data.createdAt == request.time
+          && exists(/databases/$(database)/documents/notes/$(noteId));
+        allow update: if false;
+        allow delete: if isAdmin() || (isApproved() && resource.data.ownerId == request.auth.uid);
+      }
+    }
+
+    match /noteChunks/{chunkId} {
+      allow get: if canAccessNotes();
+      allow list: if false;
+      allow create: if canAccessNotes()
+        && isValidChunk(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && chunkId == request.resource.data.noteId + '_' + string(request.resource.data.index);
+      allow update: if false;
+      allow delete: if isAdmin() || (isApproved() && resource.data.ownerId == request.auth.uid);
+    }
+
+    match /books/{bookId} {
+      allow get, list: if canAccessNotes();
+      allow create: if false; // Sunucuda (Firebase Admin SDK) tür, boyut ve yönetici/onaylı üye yetkisi doğrulanarak oluşturulur
+      allow update: if (isAdmin() || (isApproved() && resource.data.ownerId == request.auth.uid))
+        && isValidBook(request.resource.data)
+        && areImmutableFieldsUnchanged(['courseId', 'fileName', 'sizeBytes', 'chunkCount', 'thumb', 'uploaderName', 'ownerId', 'createdAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title']);
+      allow delete: if false; // Sunucuda (Firebase Admin SDK) yönetici veya kitabın sahibi tarafından silinir
+    }
+
+    match /bookChunks/{chunkId} {
+      allow get: if canAccessNotes();
+      allow list: if false;
+      allow create: if false; // Sunucuda (Firebase Admin SDK) PDF başlığı ve boyut doğrulanarak yazılır
+      allow update: if false;
+      allow delete: if false; // Sunucuda (Firebase Admin SDK) kitapla birlikte silinir
+    }
+
+    match /settings/announcement {
+      allow get: if canAccessNotes();
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && isValidAnnouncement(request.resource.data)
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    match /privateConfig/{docId} {
+      allow read, write: if false; // Yalnızca sunucu (Firebase Admin SDK) tarafından okunur ve güncellenir
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
